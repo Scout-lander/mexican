@@ -1,16 +1,18 @@
+import { useFocusEffect } from "@react-navigation/native";
 import { Audio } from "expo-av";
-import { useLocalSearchParams } from "expo-router";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Accelerometer } from "expo-sensors";
 import React, { useEffect, useRef, useState } from "react";
 import {
   Animated,
-  Platform,
+  BackHandler, Easing, Platform,
   Text,
   TouchableOpacity,
   Vibration,
   View
 } from "react-native";
 import ConfettiCannon from "react-native-confetti-cannon";
+import Svg, { Circle } from "react-native-svg";
 import { globalStyles as styles } from "../src/styles/globalStyles";
 
 export default function GameScreen() {
@@ -35,14 +37,41 @@ export default function GameScreen() {
   const [rollDisabled, setRollDisabled] = useState(false);
   const [showPassScreen, setShowPassScreen] = useState(false);
   const [nextPlayerName, setNextPlayerName] = useState("");
-
+  const router = useRouter();
   const pulseAnim = useRef(new Animated.Value(1)).current;
   const hudOpacity = useRef(new Animated.Value(1)).current;
   const diceScale = useRef(new Animated.Value(1)).current;
   const diceShake = useRef(new Animated.ValueXY({ x: 0, y: 0 })).current;
   const [shakeHintVisible, setShakeHintVisible] = useState(false);
   const shakeHintOpacity = useRef(new Animated.Value(0)).current;
+  const passScreenOpacity = useRef(new Animated.Value(0)).current;
   const [rollHistory, setRollHistory] = useState<{ value: string }[]>([]);
+
+  const DiceFace = ({ value }: { value: number }) => (
+    <Svg height="60" width="60">
+      {/* center pip */}
+      {value % 2 === 1 && <Circle cx="30" cy="30" r="5" fill="#fff" />}
+      {/* corners */}
+      {value >= 2 && (
+        <>
+          <Circle cx="15" cy="15" r="5" fill="#fff" />
+          <Circle cx="45" cy="45" r="5" fill="#fff" />
+        </>
+      )}
+      {value >= 4 && (
+        <>
+          <Circle cx="45" cy="15" r="5" fill="#fff" />
+          <Circle cx="15" cy="45" r="5" fill="#fff" />
+        </>
+      )}
+      {value === 6 && (
+        <>
+          <Circle cx="15" cy="30" r="5" fill="#fff" />
+          <Circle cx="45" cy="30" r="5" fill="#fff" />
+        </>
+      )}
+    </Svg>
+  );
 
   // 🎵 Dice roll sound
   const diceSound = useRef<Audio.Sound | null>(null);
@@ -251,6 +280,7 @@ export default function GameScreen() {
     } else if (score === 21) {
       // Mexican
       entry = `${players[currentPlayer].name} Rolled 🌵 MEXICAN!`;
+      countsAsRoll = true;
       setIsMexican(true);
       setMexicanCount((c) => c + 1);
       setConfettiKey((k) => k + 1);
@@ -278,11 +308,6 @@ export default function GameScreen() {
     }
     setRolling(false);
     setTimeout(() => setRolling(false), 200); // tiny delay for smoother UX
-    // 🎯 If the current player is the starter, record their max rolls immediately
-    if (currentPlayer === roundStarter && maxRolls === null) {
-      // Clamp between 1 and 3 (for sanity)
-      const finalRolls = Math.min(newRollCount || 1, 3);
-    }
 };
 
 
@@ -294,36 +319,58 @@ export default function GameScreen() {
   };
 
   const handleStop = (force = false, forcedScore?: number) => {
-    const [a, b] = dice;
-    const score = forcedScore ?? getScore(a, b);
-    if (!force && isNonCountingRoll(a, b)) {
-      setMessage("❌ Can't stop on doubles, 31 or 32!");
-      Vibration.vibrate(100);
-      return;
-    }
+  const [a, b] = dice;
+  const score = forcedScore ?? getScore(a, b);
 
-    const newScores = [...scores];
-    newScores[currentPlayer] = score;
-    setScores(newScores);
-    if (highestScore === null || score > highestScore) setHighestScore(score);
-    if (currentPlayer === roundStarter && maxRolls === null)
-      setMaxRolls(Math.min(rollCount + 1, 3));
+  if (!force && isNonCountingRoll(a, b)) {
+    setMessage("❌ Can't stop on doubles, 31 or 32!");
+    Vibration.vibrate(100);
+    return;
+  }
 
+  const newScores = [...scores];
+  newScores[currentPlayer] = score;
+  setScores(newScores);
 
+  if (highestScore === null || score > highestScore)
+    setHighestScore(score);
 
-    const next = (currentPlayer + 1) % players.length;
-    if (next === roundStarter) {
-      finishRound(newScores);
-      return;
-    }
+  // ✅ Starter sets round roll limit when they STOP — not when they roll
+  if (currentPlayer === roundStarter && maxRolls === null) {
+    // use exact current rollCount, not +1
+    const finalRolls = Math.max(1, Math.min(rollCount, 3)); // clamp between 1–3
+    setMaxRolls(finalRolls);
+    console.log("🔒 Round roll limit set to:", finalRolls);
+  }
 
-    // 🎬 Instead of switching immediately, show “pass phone” screen
-    setNextPlayerName(players[next].name);
-    setShowPassScreen(true);
-  };
+  const next = (currentPlayer + 1) % players.length;
+  if (next === roundStarter) {
+    finishRound(newScores);
+    return;
+  }
+
+  // 🎬 Pass to next player
+  setNextPlayerName(players[next].name);
+  setShowPassScreen(true);
+    passScreenOpacity.setValue(0);
+    Animated.timing(passScreenOpacity, {
+      toValue: 1,
+      duration: 500,
+      easing: Easing.out(Easing.ease),
+      useNativeDriver: true,
+    }).start();
+
+};
 
   const continueToNextPlayer = () => {
-    setShowPassScreen(false);
+    Animated.timing(passScreenOpacity, {
+    toValue: 0,
+    duration: 400,
+    easing: Easing.in(Easing.ease),
+    useNativeDriver: true,
+  }).start(() => setShowPassScreen(false));
+
+
     const next = (currentPlayer + 1) % players.length;
     setCurrentPlayer(next);
     setDice([0, 0]);
@@ -336,15 +383,46 @@ export default function GameScreen() {
   };
 
   const finishRound = (scoresList: number[]) => {
-    const results = scoresList.map((s, i) => ({ name: players[i].name, score: s }));
-    const losing = results.reduce(
-      (h, p) => (!h || p.score > h.score ? p : h),
-      null as { name: string; score: number } | null
-    );
-    setLoser(losing);
+  const results = scoresList.map((s, i) => ({
+    name: players[i].name,
+    score: s,
+  }));
+
+  // 🧮 Find the worst (highest) score
+  const lowestScore = Math.max(...results.map((r) => r.score));
+
+  // 🧩 Get all players with that same losing score
+  const losers = results.filter((r) => r.score === lowestScore);
+
+  if (losers.length === 1) {
+    // 🧍 Single loser
+    const singleLoser = losers[0];
+    setLoser({ ...singleLoser, allLosers: [singleLoser.name] });
     setRoundOver(true);
-    setMessage(`${losing?.name} lost this round with ${losing?.score}! 🍺`);
-  };
+    setMessage(`${singleLoser.name} lost this round with ${singleLoser.score}! 🍺`);
+  } else {
+    // 🤝 Multiple losers (draw)
+    const loserNames = losers.map((r) => r.name);
+    const randomStarter = losers[Math.floor(Math.random() * losers.length)];
+
+    const nameList =
+      loserNames.length === 2
+        ? `${loserNames[0]} and ${loserNames[1]}`
+        : `${loserNames.slice(0, -1).join(", ")} and ${loserNames.at(-1)}`;
+
+    setLoser({
+      name: randomStarter.name,
+      score: lowestScore,
+      allLosers: loserNames,
+    });
+
+    setRoundOver(true);
+    setMessage(
+      `🍺 ${nameList} both lost — 1 drink each!\n🎲 ${randomStarter.name}, you're up first!`
+    );
+  }
+};
+
 
   const restartGame = () => {
   setDice([0, 0]);
@@ -364,17 +442,40 @@ export default function GameScreen() {
   setMessage("");
 
   if (loser) {
-    const starter = players.findIndex((p) => p.name === loser.name);
-    setCurrentPlayer(starter);
-    setRoundStarter(starter);
-  } else {
-    setCurrentPlayer(0);
-    setRoundStarter(0);
-  }
+  const starter = players.findIndex((p) => p.name === loser.name);
+  setCurrentPlayer(starter);
+  setRoundStarter(starter);
+}
+
 
   setScores(Array(players.length).fill(0));
   
 };
+
+// 🧱 Custom in-app “Leave Game?” modal
+const [showLeaveModal, setShowLeaveModal] = useState(false);
+const leaveOpacity = useRef(new Animated.Value(0)).current;
+
+useFocusEffect(
+  React.useCallback(() => {
+    const onBackPress = () => {
+      Animated.timing(leaveOpacity, {
+        toValue: 1,
+        duration: 250,
+        useNativeDriver: true,
+      }).start();
+      setShowLeaveModal(true);
+      return true; // 🔒 block default behaviour
+    };
+
+    const subscription = BackHandler.addEventListener(
+      "hardwareBackPress",
+      onBackPress
+    );
+
+    return () => subscription.remove();
+  }, [])
+);
 
 
   const totalDrinks = 1 + mexicanCount;
@@ -446,17 +547,24 @@ export default function GameScreen() {
                   key={i}
                   onPress={() => toggleLock(i)}
                   style={{
-                    width: 70,
-                    height: 70,
-                    borderRadius: 10,
-                    backgroundColor: locked[i] ? "#555" : "#2c2c2c",
+                    width: 80,
+                    height: 80,
+                    borderRadius: 14,
+                    backgroundColor: locked[i]
+                      ? "rgba(255,215,0,0.15)"
+                      : "linear-gradient(180deg, #2b2b2b, #1c1c1c)",
                     justifyContent: "center",
                     alignItems: "center",
-                    borderWidth: 2,
+                    borderWidth: 3,
                     borderColor: locked[i] ? "#FFD700" : "#4CAF50",
+                    shadowColor: "#000",
+                    shadowOffset: { width: 0, height: 4 },
+                    shadowOpacity: 0.6,
+                    shadowRadius: 6,
+                    elevation: 10,
                   }}
                 >
-                  <Text style={{ color: "#fff", fontSize: 28, fontWeight: "bold" }}>{d}</Text>
+                  <DiceFace value={d} />
                 </TouchableOpacity>
               ))}
             </Animated.View>
@@ -497,11 +605,22 @@ export default function GameScreen() {
             </Text>
           ))}
 
-          <Text style={{ color: "#ccc", fontSize: 18, textAlign: "center", marginTop: 20 }}>
-            🍺 Have {totalDrinks} drink{totalDrinks === 1 ? "" : "s"} {loser?.name} — your turn next!
+          <Text
+            style={{
+              color: "#ccc",
+              fontSize: 18,
+              textAlign: "center",
+              marginTop: 20,
+            }}
+          >
+            {loser?.allLosers && loser.allLosers.length > 1
+              ? `🍺 ${loser.allLosers.join(" and ")} drink${totalDrinks === 1 ? "" : "s"} ${totalDrinks} each\n🎲 ${loser.name}, you're up first!`
+              : `🍺 Have ${totalDrinks} drink${totalDrinks === 1 ? "" : "s"} ${loser?.name}\n — your turn next!`}
           </Text>
 
+
           <TouchableOpacity
+        
             onPress={restartGame}
             style={[styles.addBtn, { backgroundColor: "#FFD700", marginTop: 15 }]}
           >
@@ -511,82 +630,82 @@ export default function GameScreen() {
       ) : (
         <>
           {/* 🎲 Roll / Stop Buttons stacked at bottom */}
-{!roundOver && !showPassScreen && (
-  <View
-    style={{
-      position: "absolute",
-      bottom: 40,
-      left: 0,
-      right: 0,
-      flexDirection: "column", // 👈 stack vertically
-      justifyContent: "center",
-      alignItems: "center",
-      gap: 12, // space between buttons
-      paddingHorizontal: 20,
-    }}
-  >
-    {/* 🎲 Roll Button */}
-    <TouchableOpacity
-      onPress={rollDice}
-      disabled={
-        rolling ||
-        rollDisabled ||
-        rollCount >= (maxRolls || 3) ||
-        (locked[0] && locked[1])
-      }
-      style={[
-        styles.addBtn,
-        {
-          width: "100%",
-          opacity:
-            rolling ||
-            rollDisabled ||
-            rollCount >= (maxRolls || 3) ||
-            (locked[0] && locked[1])
-              ? 0.5
-              : 1,
-          backgroundColor: rollDisabled ? "#555" : styles.addBtn.backgroundColor,
-        },
-      ]}
-    >
-      <Text style={styles.addText}>
-        {locked[0] && locked[1]
-          ? "🔒 Both Locked"
-          : rolling
-          ? "🎲 Rolling..."
-          : rollDisabled
-          ? "🌵 Mexican Rolled"
-          : "🎲 Roll"}
-      </Text>
-    </TouchableOpacity>
+          {!roundOver && !showPassScreen && (
+            <View
+              style={{
+                position: "absolute",
+                bottom: 40,
+                left: 0,
+                right: 0,
+                flexDirection: "column", // 👈 stack vertically
+                justifyContent: "center",
+                alignItems: "center",
+                gap: 12, // space between buttons
+                paddingHorizontal: 20,
+              }}
+            >
+              {/* 🎲 Roll Button */}
+              <TouchableOpacity
+                onPress={rollDice}
+                disabled={
+                  rolling ||
+                  rollDisabled ||
+                  rollCount >= (maxRolls || 3) ||
+                  (locked[0] && locked[1])
+                }
+                style={[
+                  styles.addBtn,
+                  {
+                    width: "100%",
+                    opacity:
+                      rolling ||
+                      rollDisabled ||
+                      rollCount >= (maxRolls || 3) ||
+                      (locked[0] && locked[1])
+                        ? 0.5
+                        : 1,
+                    backgroundColor: rollDisabled ? "#555" : styles.addBtn.backgroundColor,
+                  },
+                ]}
+              >
+                <Text style={styles.addText}>
+                  {locked[0] && locked[1]
+                    ? "🔒 Both Locked"
+                    : rolling
+                    ? "🎲 Rolling..."
+                    : rollDisabled
+                    ? "🌵 Mexican Rolled"
+                    : "🎲 Roll"}
+                </Text>
+              </TouchableOpacity>
 
-    {/* ⏹ Stop Button */}
-    <TouchableOpacity
-      onPress={() => handleStop()}
-      disabled={rolling || isNonCountingRoll(dice[0], dice[1]) || dice[0] === 0}
-      style={[
-        styles.continueBtn,
-        {
-          width: "100%",
-          opacity:
-            rolling ||
-            isNonCountingRoll(dice[0], dice[1]) ||
-            dice[0] === 0
-              ? 0.5
-              : 1,
-        },
-      ]}
-    >
-      <Text style={styles.continueText}>
-        {rolling
-          ? "⏳ Wait..."
-          : isNonCountingRoll(dice[0], dice[1])
-          ? "🚫 Can't Stop"
-          : "⏹ Stop"}
-      </Text>
-    </TouchableOpacity>
-  </View>
-)}
+              {/* ⏹ Stop Button */}
+              <TouchableOpacity
+                onPress={() => handleStop()}
+                disabled={rolling || isNonCountingRoll(dice[0], dice[1]) || dice[0] === 0}
+                style={[
+                  styles.continueBtn,
+                  {
+                    width: "100%",
+                    opacity:
+                      rolling ||
+                      isNonCountingRoll(dice[0], dice[1]) ||
+                      dice[0] === 0
+                        ? 0.5
+                        : 1,
+                  },
+                ]}
+              >
+                <Text style={styles.continueText}>
+                  {rolling
+                    ? "⏳ Wait..."
+                    : isNonCountingRoll(dice[0], dice[1])
+                    ? "🚫 Can't Stop"
+                    : "⏹ Stop"}
+                </Text>
+              </TouchableOpacity>
+            </View>
+          )}
 
         </>
       )}
@@ -613,9 +732,7 @@ export default function GameScreen() {
 
       {/* 🖐️ Pass-the-phone overlay */}
       {showPassScreen && (
-        <TouchableOpacity
-          activeOpacity={1}
-          onPress={continueToNextPlayer}
+        <Animated.View
           style={{
             position: "absolute",
             top: 0,
@@ -626,14 +743,35 @@ export default function GameScreen() {
             justifyContent: "center",
             alignItems: "center",
             padding: 30,
+            opacity: passScreenOpacity, // 👈 fade animation
           }}
         >
-          <Text style={{ fontSize: 28, color: "#FFD700", fontWeight: "bold", textAlign: "center" }}>
-            📱 Pass the phone to {nextPlayerName}
-          </Text>
-          <Text style={{ fontSize: 18, color: "#ccc", marginTop: 15 }}>Tap to continue...</Text>
-        </TouchableOpacity>
+          <TouchableOpacity activeOpacity={1} onPress={continueToNextPlayer}>
+            <Text
+              style={{
+                fontSize: 28,
+                color: "#FFD700",
+                fontWeight: "bold",
+                textAlign: "center",
+              }}
+            >
+              Pass the phone to{"\n"}{"\n"}
+               {nextPlayerName}
+            </Text>
+            <Text
+              style={{
+                fontSize: 18,
+                color: "#ccc",
+                marginTop: 50,
+                textAlign: "center",
+              }}
+            >
+              Tap to continue...
+            </Text>
+          </TouchableOpacity>
+        </Animated.View>
       )}
+
 
       {/* 🔔 Shake feedback */}
       {shakeHintVisible && (
@@ -669,6 +807,91 @@ export default function GameScreen() {
           </Text>
         </Animated.View>
       )}
+
+      {/* 🚪 Custom “Leave Game?” overlay */}
+      {showLeaveModal && (
+        <Animated.View
+          style={{
+            position: "absolute",
+            top: 0,
+            left: 0,
+            right: 0,
+            bottom: 0,
+            backgroundColor: "rgba(0,0,0,0.9)",
+            justifyContent: "center",
+            alignItems: "center",
+            padding: 30,
+            opacity: leaveOpacity,
+          }}
+        >
+          <View
+            style={{
+              backgroundColor: "#1b1b1b",
+              borderWidth: 2,
+              borderColor: "#FFD700",
+              borderRadius: 20,
+              padding: 30,
+              width: "85%",
+            }}
+          >
+            <Text
+              style={{
+                color: "#FFD700",
+                fontSize: 24,
+                fontWeight: "bold",
+                textAlign: "center",
+                marginBottom: 15,
+              }}
+            >
+              Leave Game?
+            </Text>
+            <Text
+              style={{
+                color: "#ccc",
+                fontSize: 16,
+                textAlign: "center",
+                marginBottom: 25,
+              }}
+            >
+              Are you sure you want to leave? Your current round will be lost.
+            </Text>
+
+            <TouchableOpacity
+              onPress={() => {
+                Animated.timing(leaveOpacity, {
+                  toValue: 0,
+                  duration: 250,
+                  useNativeDriver: true,
+                }).start(() => setShowLeaveModal(false));
+              }}
+              style={{
+                backgroundColor: "#2c2c2c",
+                borderRadius: 12,
+                paddingVertical: 10,
+                marginBottom: 10,
+              }}
+            >
+              <Text style={{ color: "#4CAF50", fontSize: 18, textAlign: "center" }}>
+                Cancel
+              </Text>
+            </TouchableOpacity>
+
+            <TouchableOpacity
+              onPress={() => router.back()}
+              style={{
+                backgroundColor: "#FFD700",
+                borderRadius: 12,
+                paddingVertical: 10,
+              }}
+            >
+              <Text style={{ color: "#222", fontSize: 18, textAlign: "center" }}>
+                Leave Game
+              </Text>
+            </TouchableOpacity>
+          </View>
+        </Animated.View>
+      )}
+
     </View>
   );
 }
